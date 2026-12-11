@@ -3,274 +3,115 @@ import os
 import random
 import sys
 import urllib.request
-from datetime import datetime
+from datetime import date
 
 API_URL = "https://github-contributions-api.jogruber.de/v4/{user}?y=last"
+OUT = "assets/flower-garden.svg"
 
-FLOWER_EMOJIS = [
-    "🌸", "🌷", "🌻", "🌺", "🌹",
-    "🏵️", "🌼", "💐", "🪷", "🪻"
-]
+FLOWERS = ["🌸", "🌷", "🌻", "🌺", "🌹", "🌼", "💐"]
+SIZES = {1: 7.5, 2: 8.5, 3: 9.5, 4: 11}  # flor maior nos dias com mais commit
 
-EMPTY_COLOR = "#161b22"
+TEXT_COLOR = "#848d97"
+CELL_COLOR = "#8b949e"  # com opacidade baixa serve no tema claro e no escuro
 
-BG_COLOR = "#0d1117"
-TEXT_COLOR = "#7d8590"
+CELL, GAP, RADIUS = 10, 3, 2
+PAD_LEFT, PAD_TOP = 26, 18
+MONTHS = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"]
 
-CELL = 10
-GAP = 3
-RADIUS = 2
-PAD_LEFT = 26
-PAD_TOP = 18
-
-MONTH_ABBR = [
-    "Jan", "Fev", "Mar", "Abr", "Mai", "Jun",
-    "Jul", "Ago", "Set", "Out", "Nov", "Dez"
-]
+# em segundos: varre o ano, segura o jardim cheio e recomeça
+SWEEP, BLOOM, HOLD, FADE = 4.0, 0.6, 6.0, 0.8
 
 
-def fetch_contributions(username: str):
-    url = API_URL.format(user=username)
-
-    req = urllib.request.Request(
-        url,
-        headers={"User-Agent": "commit-flower-garden"}
-    )
-
+def fetch(user):
+    req = urllib.request.Request(API_URL.format(user=user), headers={"User-Agent": "flower-garden"})
     with urllib.request.urlopen(req, timeout=20) as resp:
-        data = json.loads(resp.read().decode())
-
-    return data["contributions"]
+        return json.load(resp)["contributions"]
 
 
-def build_weeks(contributions):
-    if not contributions:
-        return []
-
-    first_date = datetime.strptime(
-        contributions[0]["date"],
-        "%Y-%m-%d"
-    )
-
-    lead_empty = (first_date.weekday() + 1) % 7
-
-    days = [None] * lead_empty + contributions
-
-    return [
-        days[i:i + 7]
-        for i in range(0, len(days), 7)
-    ]
+def weeks_of(days):
+    first = date.fromisoformat(days[0]["date"])
+    padded = [None] * ((first.weekday() + 1) % 7) + days
+    return [padded[i:i + 7] for i in range(0, len(padded), 7)]
 
 
-def month_labels_for(weeks):
-    labels = {}
-
-    last_month = None
-    last_col_used = -999
-
-    for col, week in enumerate(weeks):
-
-        first_day = next(
-            (d for d in week if d is not None),
-            None
-        )
-
-        if first_day is None:
+def month_labels(weeks):
+    labels, last_month, last_col = {}, None, -99
+    for col, week in enumerate(weeks[:-2]):  # nada colado na borda direita
+        day = next((d for d in week if d), None)
+        if day is None:
             continue
-
-        month = datetime.strptime(
-            first_day["date"],
-            "%Y-%m-%d"
-        ).month
-
-        if month != last_month and (col - last_col_used) >= 2:
-            labels[col] = MONTH_ABBR[month - 1]
-
-            last_month = month
-            last_col_used = col
-
+        month = int(day["date"][5:7])
+        if month != last_month and col - last_col >= 2:
+            labels[col] = MONTHS[month - 1]
+            last_month, last_col = month, col
     return labels
 
 
-def pick_flower(date_str):
-    return random.Random(date_str).choice(FLOWER_EMOJIS)
-
-
-def build_svg(weeks, username):
-
+def build_svg(weeks):
     cols = len(weeks)
-
     width = PAD_LEFT + cols * (CELL + GAP)
     height = PAD_TOP + 7 * (CELL + GAP) + 6
+    total = SWEEP + BLOOM + HOLD + FADE
 
-    BLOOM = 1.5
-    RESET = 1.0
-    STEP = 1.8
+    def pct(t):
+        return f"{t / total * 100:.2f}%"
 
-    commit_days = [
-        day
-        for week in weeks
-        for day in week
-        if day is not None and day.get("level", 0) > 0
+    css = [
+        f".l{{font-size:9px;fill:{TEXT_COLOR}}}",
+        f".c{{fill:{CELL_COLOR};fill-opacity:.15}}",
+        ".f{transform-box:fill-box;transform-origin:center}",
+        "@media (prefers-reduced-motion:reduce){.f{animation:none!important}}",
     ]
+    body = []
 
-    flower_count = len(commit_days)
-
-    if flower_count > 0:
-        max_delay = (flower_count - 1) * STEP
-    else:
-        max_delay = 0
-
-    DURATION = round(max_delay + BLOOM + RESET, 3)
-
-    hold_end_pct = ((DURATION - RESET) / DURATION) * 100
-
-    months = month_labels_for(weeks)
-
-    parts = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" '
-        f'width="{width}" '
-        f'height="{height}" '
-        f'viewBox="0 0 {width} {height}" '
-        f'font-family="-apple-system,\'Segoe UI\',Roboto,Helvetica,Arial,sans-serif">'
-    ]
-
-    flower_keyframes = []
-
-    parts.append(
-        f'<rect width="{width}" height="{height}" fill="{BG_COLOR}"/>'
-    )
-
-    for col, label in months.items():
-        x = PAD_LEFT + col * (CELL + GAP)
-        parts.append(
-            f'<text '
-            f'x="{x}" '
-            f'y="12" '
-            f'font-size="9" '
-            f'fill="{TEXT_COLOR}">'
-            f'{label}'
-            f'</text>'
-        )
-
-    day_labels = ["", "Seg", "", "Qua", "", "Sex", ""]
-
-    for row, label in enumerate(day_labels):
-        if label:
-            y = PAD_TOP + row * (CELL + GAP) + CELL - 2
-            parts.append(
-                f'<text '
-                f'x="0" '
-                f'y="{y}" '
-                f'font-size="9" '
-                f'fill="{TEXT_COLOR}">'
-                f'{label}'
-                f'</text>'
-            )
-
-    body_parts = []
-    flower_index = 0
+    for col, label in month_labels(weeks).items():
+        body.append(f'<text class="l" x="{PAD_LEFT + col * (CELL + GAP)}" y="12">{label}</text>')
+    for row, label in ((1, "Seg"), (3, "Qua"), (5, "Sex")):
+        body.append(f'<text class="l" x="0" y="{PAD_TOP + row * (CELL + GAP) + CELL - 2}">{label}</text>')
 
     for col, week in enumerate(weeks):
         x = PAD_LEFT + col * (CELL + GAP)
-
+        bloomed = False
         for row, day in enumerate(week):
-            y = PAD_TOP + row * (CELL + GAP)
-
             if day is None:
                 continue
-
+            y = PAD_TOP + row * (CELL + GAP)
+            body.append(f'<rect class="c" x="{x}" y="{y}" width="{CELL}" height="{CELL}" rx="{RADIUS}"/>')
             level = day.get("level", 0)
-
-            body_parts.append(
-                f'<rect '
-                f'x="{x}" '
-                f'y="{y}" '
-                f'width="{CELL}" '
-                f'height="{CELL}" '
-                f'rx="{RADIUS}" '
-                f'ry="{RADIUS}" '
-                f'fill="{EMPTY_COLOR}"/>'
+            if level:
+                bloomed = True
+                flower = random.Random(day["date"]).choice(FLOWERS)
+                body.append(
+                    f'<text class="f w{col}" x="{x + CELL / 2}" y="{y + CELL / 2}" font-size="{SIZES[level]}" '
+                    f'text-anchor="middle" dominant-baseline="central">{flower}</text>'
+                )
+        if bloomed:
+            # cada semana abre um pouco depois da anterior, todas fecham juntas
+            start = SWEEP * col / max(cols - 1, 1)
+            css.append(
+                f"@keyframes w{col}{{0%,{pct(start)}{{opacity:0;transform:scale(.2)}}"
+                f"{pct(start + BLOOM)},{pct(total - FADE)}{{opacity:1;transform:scale(1)}}"
+                f"100%{{opacity:0;transform:scale(.2)}}}}"
+                f".w{col}{{animation:w{col} {total}s ease-in-out infinite}}"
             )
 
-            if level > 0:
-
-                emoji = pick_flower(day["date"])
-                cx = x + CELL / 2
-                cy = y + CELL / 2
-
-                anim_name = f"bloom{flower_index}"
-
-                start_pct = round((flower_index * STEP) / DURATION * 100, 3)
-                grow_end_pct = round(
-                    (flower_index * STEP + BLOOM) / DURATION * 100, 3
-                )
-                grow_end_pct = min(grow_end_pct, hold_end_pct)
-
-                flower_keyframes.append(
-                    f'''
-                    @keyframes {anim_name} {{
-                        0% {{ opacity: 0; transform: scale(0.2); }}
-                        {start_pct}% {{ opacity: 0; transform: scale(0.2); }}
-                        {grow_end_pct}% {{ opacity: 1; transform: scale(1); }}
-                        {hold_end_pct:.3f}% {{ opacity: 1; transform: scale(1); }}
-                        100% {{ opacity: 0; transform: scale(0.2); }}
-                    }}
-                    '''
-                )
-
-                body_parts.append(
-                    f'<text '
-                    f'style="'
-                    f'transform-box:fill-box;'
-                    f'transform-origin:center;'
-                    f'animation:{anim_name} {DURATION}s ease-in-out infinite;" '
-                    f'x="{cx}" '
-                    f'y="{cy}" '
-                    f'font-size="{CELL}" '
-                    f'text-anchor="middle" '
-                    f'dominant-baseline="central">'
-                    f'{emoji}'
-                    f'</text>'
-                )
-
-                flower_index += 1
-
-    parts.append(f'<style>{"".join(flower_keyframes)}</style>')
-    parts.extend(body_parts)
-    parts.append("</svg>")
-
-    return "".join(parts)
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" '
+        f'font-family="-apple-system,\'Segoe UI\',Roboto,Helvetica,Arial,sans-serif">'
+        f'<style>{"".join(css)}</style>{"".join(body)}</svg>'
+    )
 
 
 def main():
+    user = os.environ.get("GITHUB_USERNAME") or (sys.argv[1] if len(sys.argv) > 1 else None)
+    if not user:
+        sys.exit("passa o usuário em GITHUB_USERNAME ou como argumento")
 
-    username = (
-        os.environ.get("GITHUB_USERNAME")
-        or (sys.argv[1] if len(sys.argv) > 1 else None)
-    )
-
-    if not username:
-        print(
-            "Defina a variável de ambiente "
-            "GITHUB_USERNAME ou passe o usuário "
-            "como argumento."
-        )
-        sys.exit(1)
-
-    contributions = fetch_contributions(username)
-    weeks = build_weeks(contributions)
-    svg = build_svg(weeks, username)
-
-    os.makedirs("assets", exist_ok=True)
-
-    with open("assets/flower-garden.svg", "w", encoding="utf-8") as f:
+    svg = build_svg(weeks_of(fetch(user)))
+    os.makedirs(os.path.dirname(OUT), exist_ok=True)
+    with open(OUT, "w", encoding="utf-8") as f:
         f.write(svg)
-
-    print(
-        f"Jardim de flores gerado para "
-        f"{username} em assets/flower-garden.svg"
-    )
+    print(f"jardim salvo em {OUT}")
 
 
 if __name__ == "__main__":
